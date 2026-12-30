@@ -1,0 +1,63 @@
+name: Build Chess App
+on: workflow_dispatch
+
+env:
+  # एक बार Play Store पर डालने के बाद यह ID कभी नहीं बदलती। "myname" की जगह अपना नाम लिखें।
+  APP_ID: com.myname.chessgame
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check repo and password
+        env:
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          [ "${{ github.event.repository.private }}" = "true" ] || { echo "Repo को Private करें"; exit 1; }
+          [ ${#KEY_PASSWORD} -ge 12 ] || { echo "KEY_PASSWORD secret में 12+ अक्षर रखें"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Create Android project
+        run: |
+          mkdir app www
+          cp index.html www/
+          cp -r www app/
+          cd app
+          npm init -y
+          npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/android@8
+          npx cap init "Chess Game" "$APP_ID" --web-dir www
+          npx cap add android
+          sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/" android/app/build.gradle
+
+      - name: Build
+        run: |
+          cd app/android
+          ./gradlew bundleRelease assembleDebug
+
+      - name: Sign
+        env:
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir out
+          if [ ! -f upload-key.p12 ]; then
+            keytool -genkeypair -storetype PKCS12 -keystore upload-key.p12 -alias upload \
+              -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KEY_PASSWORD" -dname "CN=Chess"
+            cp upload-key.p12 out/
+          fi
+          cp app/android/app/build/outputs/bundle/release/app-release.aab out/chess.aab
+          cp app/android/app/build/outputs/apk/debug/app-debug.apk out/chess-test.apk
+          jarsigner -keystore upload-key.p12 -storepass "$KEY_PASSWORD" out/chess.aab upload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chess-app
+          path: out/
